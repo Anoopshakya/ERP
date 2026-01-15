@@ -2,7 +2,9 @@
 # See license.txt
 
 import re
-from unittest.mock import patch
+import sys
+import unittest
+from unittest.mock import MagicMock, patch
 
 import frappe
 from frappe.tests import IntegrationTestCase
@@ -850,3 +852,318 @@ class TestPaymentRequest(IntegrationTestCase):
 		pr.load_from_db()
 
 		self.assertEqual(pr.grand_total, pi.outstanding_amount)
+
+
+class TestPaymentRequestV2Gateway(IntegrationTestCase):
+	"""Tests for PaymentController v2 gateway integration."""
+
+	def setUp(self):
+		"""Set up payment gateway fixtures for flow tests."""
+		for payment_gateway in payment_gateways:
+			if not frappe.db.get_value("Payment Gateway", payment_gateway["gateway"], "name"):
+				frappe.get_doc(payment_gateway).insert(ignore_permissions=True)
+		for method in payment_method:
+			if not frappe.db.get_value(
+				"Payment Gateway Account",
+				{"payment_gateway": method["payment_gateway"], "currency": method["currency"]},
+				"name",
+			):
+				frappe.get_doc(method).insert(ignore_permissions=True)
+
+	def tearDown(self):
+		"""Roll back changes for test isolation."""
+		frappe.db.rollback()
+
+	def _mock_payments_modules(self, is_v2_gateway_return_value):
+		"""Helper to mock both payments and payments.utils modules.
+
+		Python requires the parent module to be in sys.modules before importing
+		a child module. This helper ensures both are mocked properly.
+		"""
+		mock_payments = MagicMock()
+		mock_utils = MagicMock()
+		mock_utils.is_v2_gateway = MagicMock(return_value=is_v2_gateway_return_value)
+		mock_payments.utils = mock_utils
+		return {"payments": mock_payments, "payments.utils": mock_utils}, mock_utils
+
+	def test_is_v2_gateway_returns_false_for_none(self):
+		"""_is_v2_gateway returns False for None input."""
+		from erpnext.accounts.doctype.payment_request.payment_request import _is_v2_gateway
+
+		# Mock returns True, but is_v2_gateway(None) in payments.utils returns False
+		modules, mock_utils = self._mock_payments_modules(False)
+
+		with patch.dict(sys.modules, modules):
+			result = _is_v2_gateway(None)
+			self.assertFalse(result)
+			mock_utils.is_v2_gateway.assert_called_once_with(None)
+
+	def test_is_v2_gateway_returns_false_for_empty_string(self):
+		"""_is_v2_gateway returns False for empty string input."""
+		from erpnext.accounts.doctype.payment_request.payment_request import _is_v2_gateway
+
+		modules, mock_utils = self._mock_payments_modules(False)
+
+		with patch.dict(sys.modules, modules):
+			result = _is_v2_gateway("")
+			self.assertFalse(result)
+			mock_utils.is_v2_gateway.assert_called_once_with("")
+
+	def test_is_v2_gateway_returns_false_for_nonexistent_gateway(self):
+		"""_is_v2_gateway returns False for nonexistent gateway."""
+		from erpnext.accounts.doctype.payment_request.payment_request import _is_v2_gateway
+
+		modules, mock_utils = self._mock_payments_modules(False)
+
+		with patch.dict(sys.modules, modules):
+			result = _is_v2_gateway("NonExistentGateway12345")
+			self.assertFalse(result)
+			mock_utils.is_v2_gateway.assert_called_once_with("NonExistentGateway12345")
+
+	def test_is_v2_gateway_delegates_to_payments_util(self):
+		"""_is_v2_gateway delegates to payments.utils.is_v2_gateway."""
+		from erpnext.accounts.doctype.payment_request.payment_request import _is_v2_gateway
+
+		modules, mock_utils = self._mock_payments_modules(True)
+
+		with patch.dict(sys.modules, modules):
+			result = _is_v2_gateway("_Test Gateway")
+			self.assertTrue(result)
+			mock_utils.is_v2_gateway.assert_called_once_with("_Test Gateway")
+
+	def test_is_v2_gateway_returns_false_when_payments_util_returns_false(self):
+		"""_is_v2_gateway returns False when payments.utils.is_v2_gateway returns False."""
+		from erpnext.accounts.doctype.payment_request.payment_request import _is_v2_gateway
+
+		modules, _ = self._mock_payments_modules(False)
+
+		with patch.dict(sys.modules, modules):
+			result = _is_v2_gateway("_Test Gateway")
+			self.assertFalse(result)
+
+	def test_is_v2_gateway_catches_unexpected_exceptions(self):
+		"""_is_v2_gateway catches unexpected exceptions and returns False."""
+		from erpnext.accounts.doctype.payment_request.payment_request import _is_v2_gateway
+
+		mock_payments = MagicMock()
+		mock_utils = MagicMock()
+		mock_utils.is_v2_gateway = MagicMock(side_effect=RuntimeError("Unexpected error"))
+		mock_payments.utils = mock_utils
+		modules = {"payments": mock_payments, "payments.utils": mock_utils}
+
+		with patch.dict(sys.modules, modules):
+			# Should not raise, should return False
+			result = _is_v2_gateway("_Test Gateway")
+			self.assertFalse(result)
+
+	def test_get_tx_data_returns_required_fields(self):
+		"""get_tx_data returns all fields required by TxData."""
+		so = make_sales_order(currency="INR")
+
+		# Use make_payment_request to properly populate all mandatory fields
+		pr = make_payment_request(
+			dt="Sales Order",
+			dn=so.name,
+			recipient_id="test@example.com",
+			mute_email=True,
+			submit_doc=False,
+			return_doc=True,
+		)
+
+		tx_data = pr.get_tx_data()
+
+		# Verify all required TxData fields are present
+		self.assertIn("amount", tx_data)
+		self.assertIn("currency", tx_data)
+		self.assertIn("reference_doctype", tx_data)
+		self.assertIn("reference_docname", tx_data)
+		self.assertIn("payer_contact", tx_data)
+		self.assertIn("payer_address", tx_data)
+		self.assertIn("loyalty_points", tx_data)
+		self.assertIn("discount_amount", tx_data)
+
+		# Verify values - amount should come from get_request_amount()
+		self.assertEqual(tx_data.amount, pr.get_request_amount())
+		self.assertEqual(tx_data.currency, "INR")
+		self.assertEqual(tx_data.reference_doctype, "Payment Request")
+		self.assertEqual(tx_data.reference_docname, pr.name)
+
+	def test_get_tx_data_uses_request_amount_not_grand_total(self):
+		"""get_tx_data should use get_request_amount() to support partial payments."""
+		so = make_sales_order(currency="INR", qty=1, rate=1000)
+
+		# Use make_payment_request to properly populate all mandatory fields
+		pr = make_payment_request(
+			dt="Sales Order",
+			dn=so.name,
+			recipient_id="test@example.com",
+			mute_email=True,
+			submit_doc=False,
+			return_doc=True,
+		)
+
+		# Mock get_request_amount to return a partial amount
+		with patch.object(pr, "get_request_amount", return_value=500.0):
+			tx_data = pr.get_tx_data()
+			# Amount should be the partial request amount, not grand_total
+			self.assertEqual(tx_data.amount, 500.0)
+			self.assertNotEqual(tx_data.amount, pr.grand_total)
+
+	def test_get_party_contact_and_address_returns_whitelisted_fields_only(self):
+		"""_get_party_contact_and_address should only return payment-relevant fields."""
+		# Create a customer with contact and address to ensure assertions run
+		customer = frappe.get_doc("Customer", "_Test Customer")
+
+		# Create or get test contact
+		contact_name = f"_Test Contact for {customer.name}"
+		if not frappe.db.exists("Contact", contact_name):
+			test_contact = frappe.get_doc(
+				{
+					"doctype": "Contact",
+					"first_name": "Test",
+					"last_name": "Contact",
+					"email_id": "test.contact@example.com",
+					"phone": "+1234567890",
+				}
+			)
+			test_contact.insert(ignore_permissions=True)
+			contact_name = test_contact.name
+
+		# Create or get test address
+		address_name = f"_Test Address for {customer.name}"
+		if not frappe.db.exists("Address", {"address_title": address_name}):
+			test_address = frappe.get_doc(
+				{
+					"doctype": "Address",
+					"address_title": address_name,
+					"address_type": "Billing",
+					"address_line1": "123 Test Street",
+					"city": "Test City",
+					"country": "United States",
+				}
+			)
+			test_address.insert(ignore_permissions=True)
+			address_name = test_address.name
+
+		# Link contact and address to customer
+		customer.customer_primary_contact = contact_name
+		customer.customer_primary_address = address_name
+		customer.save(ignore_permissions=True)
+
+		pr = frappe.new_doc("Payment Request")
+		pr.party_type = "Customer"
+		pr.party = customer.name
+
+		contact, address = pr._get_party_contact_and_address()
+
+		# Assertions should always run now that we've ensured contact/address exist
+		self.assertTrue(contact, "Contact should be returned")
+		allowed_contact_fields = {"first_name", "last_name", "email_id", "email", "phone"}
+		self.assertTrue(set(contact.keys()).issubset(allowed_contact_fields))
+		# Verify internal/sensitive fields are NOT present
+		self.assertNotIn("owner", contact)
+		self.assertNotIn("creation", contact)
+		self.assertNotIn("modified", contact)
+		self.assertNotIn("doctype", contact)
+
+		self.assertTrue(address, "Address should be returned")
+		allowed_address_fields = {"address_line1", "address_line2", "city", "state", "pincode", "country"}
+		self.assertTrue(set(address.keys()).issubset(allowed_address_fields))
+		# Verify internal/sensitive fields are NOT present
+		self.assertNotIn("owner", address)
+		self.assertNotIn("creation", address)
+		self.assertNotIn("modified", address)
+		self.assertNotIn("doctype", address)
+
+	def test_get_party_contact_and_address_handles_missing_party(self):
+		"""_get_party_contact_and_address returns empty dicts for missing party."""
+		pr = frappe.new_doc("Payment Request")
+		pr.party_type = None
+		pr.party = None
+
+		contact, address = pr._get_party_contact_and_address()
+
+		self.assertEqual(contact, {})
+		self.assertEqual(address, {})
+
+	def test_get_party_contact_and_address_handles_deleted_party(self):
+		"""_get_party_contact_and_address handles deleted party gracefully."""
+		pr = frappe.new_doc("Payment Request")
+		pr.party_type = "Customer"
+		pr.party = "NonExistentCustomer12345"
+
+		contact, address = pr._get_party_contact_and_address()
+
+		self.assertEqual(contact, {})
+		self.assertEqual(address, {})
+
+	def test_v2_gateway_uses_process_v2_gateway(self):
+		"""v2 gateways should use _process_v2_gateway flow, not legacy flow."""
+		so = make_sales_order(currency="INR")
+
+		with patch(
+			"erpnext.accounts.doctype.payment_request.payment_request._is_v2_gateway",
+			return_value=True,
+		):
+			with patch(
+				"erpnext.accounts.doctype.payment_request.payment_request.PaymentRequest._process_v2_gateway"
+			) as mock_process_v2:
+				with patch(
+					"erpnext.accounts.doctype.payment_request.payment_request.PaymentRequest.set_payment_request_url"
+				) as mock_set_url:
+					with patch(
+						"erpnext.accounts.doctype.payment_request.payment_request.PaymentRequest.send_email"
+					):
+						make_payment_request(
+							dt="Sales Order",
+							dn=so.name,
+							recipient_id="test@example.com",
+							payment_gateway_account="_Test Gateway - INR - _TC",
+							mute_email=True,
+							submit_doc=True,
+							return_doc=True,
+						)
+
+						# v2 flow should be called
+						mock_process_v2.assert_called_once()
+						# Legacy flow should NOT be called
+						mock_set_url.assert_not_called()
+
+	def test_v1_gateway_uses_legacy_flow(self):
+		"""v1 gateways should use set_payment_request_url flow, not v2 flow."""
+		so = make_sales_order(currency="INR")
+
+		with patch(
+			"erpnext.accounts.doctype.payment_request.payment_request._is_v2_gateway",
+			return_value=False,
+		):
+			with patch(
+				"erpnext.accounts.doctype.payment_request.payment_request.PaymentRequest.set_payment_request_url"
+			) as mock_set_url:
+				with patch(
+					"erpnext.accounts.doctype.payment_request.payment_request.PaymentRequest._process_v2_gateway"
+				) as mock_process_v2:
+					with patch(
+						"erpnext.accounts.doctype.payment_request.payment_request.PaymentRequest.get_payment_url",
+						return_value=PAYMENT_URL,
+					):
+						with patch(
+							"erpnext.accounts.doctype.payment_request.payment_request._get_payment_gateway_controller"
+						):
+							with patch(
+								"erpnext.accounts.doctype.payment_request.payment_request.PaymentRequest.send_email"
+							):
+								make_payment_request(
+									dt="Sales Order",
+									dn=so.name,
+									recipient_id="test@example.com",
+									payment_gateway_account="_Test Gateway - INR - _TC",
+									mute_email=True,
+									submit_doc=True,
+									return_doc=True,
+								)
+
+								# Legacy flow should be called
+								mock_set_url.assert_called_once()
+								# v2 flow should NOT be called
+								mock_process_v2.assert_not_called()
