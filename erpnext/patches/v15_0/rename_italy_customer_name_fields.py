@@ -8,6 +8,10 @@ def execute():
 	which conflict with the standard read-only fields that fetch from customer_primary_contact.
 	This patch renames them to 'italy_customer_first_name' and 'italy_customer_last_name'.
 	"""
+	company = frappe.get_all("Company", filters={"country": "Italy"})
+	if not company:
+		return
+
 	# Check if old fields exist and are the Italy regional ones
 	old_first_name_exists = frappe.db.exists("Custom Field", "Customer-first_name")
 	old_last_name_exists = frappe.db.exists("Custom Field", "Customer-last_name")
