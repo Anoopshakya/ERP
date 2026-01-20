@@ -312,12 +312,7 @@ class PaymentRequest(Document):
 		if not (self.party_type and self.party):
 			return {}, {}
 
-		try:
-			party = frappe.get_doc(self.party_type, self.party)
-		except frappe.DoesNotExistError:
-			return {}, {}
-
-		# Map party type to field names
+		# Map party type to field names for primary contact/address
 		field_map = {
 			"Customer": ("customer_primary_contact", "customer_primary_address"),
 			"Supplier": ("supplier_primary_contact", "supplier_primary_address"),
@@ -326,41 +321,63 @@ class PaymentRequest(Document):
 			return {}, {}
 
 		contact_field, address_field = field_map[self.party_type]
-		payer_contact = {}
-		payer_address = {}
 
-		# Extract only payment-relevant contact fields
-		contact_name = getattr(party, contact_field, None)
-		if contact_name:
-			try:
-				contact = frappe.get_doc("Contact", contact_name)
-				payer_contact = {
-					"first_name": contact.first_name or "",
-					"last_name": contact.last_name or "",
-					"email_id": contact.email_id or "",
-					"email": contact.email_id or "",  # Alias for gateway compatibility
-					"phone": contact.phone or contact.mobile_no or "",
-				}
-			except frappe.DoesNotExistError:
-				pass
+		# Fetch only the primary contact/address names from party (single query)
+		party_data = frappe.get_value(
+			self.party_type, self.party, [contact_field, address_field], as_dict=True
+		)
+		if not party_data:
+			return {}, {}
 
-		# Extract only payment-relevant address fields
-		address_name = getattr(party, address_field, None)
-		if address_name:
-			try:
-				address = frappe.get_doc("Address", address_name)
-				payer_address = {
-					"address_line1": address.address_line1 or "",
-					"address_line2": address.address_line2 or "",
-					"city": address.city or "",
-					"state": address.state or "",
-					"pincode": address.pincode or "",
-					"country": address.country or "",
-				}
-			except frappe.DoesNotExistError:
-				pass
+		payer_contact = self._get_contact_fields(party_data.get(contact_field))
+		payer_address = self._get_address_fields(party_data.get(address_field))
 
 		return payer_contact, payer_address
+
+	def _get_contact_fields(self, contact_name):
+		"""Extract payment-relevant fields from a Contact."""
+		if not contact_name:
+			return {}
+
+		contact = frappe.get_value(
+			"Contact",
+			contact_name,
+			["first_name", "last_name", "email_id", "phone", "mobile_no"],
+			as_dict=True,
+		)
+		if not contact:
+			return {}
+
+		return {
+			"first_name": contact.first_name or "",
+			"last_name": contact.last_name or "",
+			"email_id": contact.email_id or "",
+			"email": contact.email_id or "",  # Alias for gateway compatibility
+			"phone": contact.phone or contact.mobile_no or "",
+		}
+
+	def _get_address_fields(self, address_name):
+		"""Extract payment-relevant fields from an Address."""
+		if not address_name:
+			return {}
+
+		address = frappe.get_value(
+			"Address",
+			address_name,
+			["address_line1", "address_line2", "city", "state", "pincode", "country"],
+			as_dict=True,
+		)
+		if not address:
+			return {}
+
+		return {
+			"address_line1": address.address_line1 or "",
+			"address_line2": address.address_line2 or "",
+			"city": address.city or "",
+			"state": address.state or "",
+			"pincode": address.pincode or "",
+			"country": address.country or "",
+		}
 
 	def request_phone_payment(self):
 		controller = _get_payment_gateway_controller(self.payment_gateway)
