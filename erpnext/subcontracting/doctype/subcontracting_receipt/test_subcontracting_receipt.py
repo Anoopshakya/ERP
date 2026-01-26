@@ -206,7 +206,7 @@ class TestSubcontractingReceipt(ERPNextTestSuite):
 
 		# stock raw materials in a warehouse before transfer
 		make_stock_entry(
-			target="_Test Warehouse - _TC", item_code="Test Extra Item 1", qty=10, basic_rate=100
+			target="_Test Warehouse - _TC", item_code="_Test Extra Item 1", qty=10, basic_rate=100
 		)
 		make_stock_entry(target="_Test Warehouse - _TC", item_code="_Test FG Item", qty=1, basic_rate=100)
 		make_stock_entry(target="_Test Warehouse - _TC", item_code="Test Extra Item 2", qty=1, basic_rate=100)
@@ -502,7 +502,7 @@ class TestSubcontractingReceipt(ERPNextTestSuite):
 		service_items = [
 			{
 				"warehouse": warehouse,
-				"item_code": "Subcontracted Service Item 7",
+				"item_code": "Subcontracted Service Item 6",
 				"qty": 10,
 				"rate": 0,
 				"fg_item": "Subcontracted Item SA7",
@@ -1288,6 +1288,7 @@ class TestSubcontractingReceipt(ERPNextTestSuite):
 		serial_batch_bundle = frappe.get_doc(
 			{
 				"doctype": "Serial and Batch Bundle",
+				"company": sco.company,
 				"item_code": fg_item,
 				"warehouse": sco.items[0].warehouse,
 				"has_batch_no": 1,
