@@ -189,7 +189,7 @@ def get_ordered_qty(item_code, warehouse):
 		where po_item.item_code=%s and po_item.warehouse=%s
 		and po_item.qty > po_item.received_qty and po_item.parent=po.name
 		and po.status not in ('Closed', 'Delivered') and po.docstatus=1
-		and po_item.delivered_by_supplier = 0""",
+		and po_item.delivered_by_supplier = 0 and not po_item.is_closed""",
 		(item_code, warehouse),
 	)
 
