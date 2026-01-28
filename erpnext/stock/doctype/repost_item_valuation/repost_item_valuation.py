@@ -435,7 +435,7 @@ def repost_sl_entries(doc):
 		)
 	else:
 		repost_future_sle(
-			item_wh_to_repost=[
+			items_to_be_repost=[
 				frappe._dict(
 					{
 						"item_code": doc.item_code,

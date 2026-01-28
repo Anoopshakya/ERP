@@ -76,9 +76,6 @@ def make_sl_entries(sl_entries, allow_negative_stock=False, via_landed_cost_vouc
 		future_sle_exists(args, sl_entries)
 
 		for sle in sl_entries:
-			if sle.serial_no and not via_landed_cost_voucher:
-				validate_serial_no(sle)
-
 			if cancelled:
 				sle["actual_qty"] = -flt(sle.get("actual_qty"))
 
@@ -159,35 +156,6 @@ def get_args_for_future_sle(row):
 	)
 
 
-def validate_serial_no(sle):
-	from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos
-
-	for sn in get_serial_nos(sle.serial_no):
-		args = copy.deepcopy(sle)
-		args.serial_no = sn
-		args.warehouse = ""
-
-		vouchers = []
-		for row in get_stock_ledger_entries(args, ">"):
-			voucher_type = frappe.bold(row.voucher_type)
-			voucher_no = frappe.bold(get_link_to_form(row.voucher_type, row.voucher_no))
-			vouchers.append(f"{voucher_type} {voucher_no}")
-
-		if vouchers:
-			serial_no = frappe.bold(sn)
-			msg = (
-				f"""The serial no {serial_no} has been used in the future transactions so you need to cancel them first.
-				The list of the transactions are as below."""
-				+ "<br><br><ul><li>"
-			)
-
-			msg += "</li><li>".join(vouchers)
-			msg += "</li></ul>"
-
-			title = "Cannot Submit" if not sle.get("is_cancelled") else "Cannot Cancel"
-			frappe.throw(_(msg), title=_(title), exc=SerialNoExistsInFutureTransaction)
-
-
 def validate_cancellation(kargs):
 	if kargs[0].get("is_cancelled"):
 		repost_entry = frappe.db.get_value(
@@ -241,51 +209,63 @@ def make_entry(args, allow_negative_stock=False, via_landed_cost_voucher=False):
 
 
 def repost_future_sle(
-	item_wh_to_repost=None,
+	items_to_be_repost=None,
 	voucher_type=None,
 	voucher_no=None,
 	allow_negative_stock=None,
 	via_landed_cost_voucher=False,
 	doc=None,
 ):
-	if not item_wh_to_repost:
-		item_wh_to_repost = []  # set args to empty list if None to avoid enumerate error
-
 	reposting_data = {}
 	if doc and doc.reposting_data_file:
 		reposting_data = get_reposting_data(doc.reposting_data_file)
 
-	items_to_be_repost = get_items_to_be_repost(
-		voucher_type=voucher_type, voucher_no=voucher_no, doc=doc, reposting_data=reposting_data
-	)
-	if items_to_be_repost:
-		item_wh_to_repost = items_to_be_repost
+	if not items_to_be_repost:
+		items_to_be_repost = get_items_to_be_repost(
+			voucher_type=voucher_type, voucher_no=voucher_no, doc=doc, reposting_data=reposting_data
+		)
 
-	distinct_item_wh_sles = frappe._dict()
-	prev_sle_dict = frappe._dict()
-	vouchers_to_repost = set()
-	item_wh_idx = 0
-	i = get_current_index(doc) or 0
+	if not items_to_be_repost:
+		return
 
-	while i < len(item_wh_to_repost):
+	vouchers_to_repost = get_vouchers_to_repost(reposting_data)
+	index = get_current_index(doc) or 0
+	prev_sle_dict = get_previous_sle_dict(reposting_data)
+
+	while index < len(items_to_be_repost):
 		update_entries_after(
 			{
-				"item_code": item_wh_to_repost[i].get("item_code"),
-				"warehouse": item_wh_to_repost[i].get("warehouse"),
-				"posting_date": item_wh_to_repost[i].get("posting_date"),
-				"posting_time": item_wh_to_repost[i].get("posting_time"),
-				"creation": item_wh_to_repost[i].get("creation"),
-				"distinct_item_wh_sles": distinct_item_wh_sles,
+				"item_code": items_to_be_repost[index].get("item_code"),
+				"warehouse": items_to_be_repost[index].get("warehouse"),
+				"posting_date": items_to_be_repost[index].get("posting_date"),
+				"posting_time": items_to_be_repost[index].get("posting_time"),
+				"creation": items_to_be_repost[index].get("creation"),
 				"prev_sle_dict": prev_sle_dict,
 				"vouchers_to_repost": vouchers_to_repost,
-				"item_wh_idx": item_wh_idx,
-				"current_idx": i,
+				"current_idx": index,
+				"items_to_be_repost": items_to_be_repost,
+				"repost_doc": doc,
 			},
 			allow_negative_stock=allow_negative_stock,
 			via_landed_cost_voucher=via_landed_cost_voucher,
 		)
 
-		i += 1
+		index += 1
+
+
+def get_vouchers_to_repost(reposting_data):
+	if reposting_data and reposting_data.vouchers_to_repost:
+		return parse_json(reposting_data.vouchers_to_repost)
+
+	return []
+
+
+def get_previous_sle_dict(reposting_data):
+	if reposting_data and reposting_data.prev_sles:
+		data = parse_json(reposting_data.prev_sles)
+		return frappe._dict({frappe.safe_eval(k): frappe._dict(v) for k, v in data.items()})
+
+	return frappe._dict()
 
 
 def get_reposting_data(file_path) -> dict:
@@ -323,59 +303,6 @@ def validate_item_warehouse(args):
 		if args.get(field) in [None, ""]:
 			validation_msg = f"The field {frappe.unscrub(field)} is required for the reposting"
 			frappe.throw(_(validation_msg))
-
-
-def update_args_in_repost_item_valuation(doc, index, args, distinct_item_warehouses, affected_transactions):
-	if not doc.items_to_be_repost:
-		file_name = ""
-		if doc.reposting_data_file:
-			file_name = get_reposting_file_name(doc.doctype, doc.name)
-			# frappe.delete_doc("File", file_name, ignore_permissions=True, delete_permanently=True)
-
-		doc.reposting_data_file = create_json_gz_file(
-			{
-				"items_to_be_repost": args,
-				"distinct_item_and_warehouse": {str(k): v for k, v in distinct_item_warehouses.items()},
-				"affected_transactions": affected_transactions,
-			},
-			doc,
-			file_name,
-		)
-
-		doc.db_set(
-			{
-				"current_index": index,
-				"total_reposting_count": len(args),
-				"reposting_data_file": doc.reposting_data_file,
-			}
-		)
-
-	else:
-		doc.db_set(
-			{
-				"items_to_be_repost": json.dumps(args, default=str),
-				"distinct_item_and_warehouse": json.dumps(
-					{str(k): v for k, v in distinct_item_warehouses.items()}, default=str
-				),
-				"current_index": index,
-				"affected_transactions": frappe.as_json(affected_transactions),
-			}
-		)
-
-	if not frappe.in_test:
-		frappe.db.commit()
-
-	frappe.publish_realtime(
-		"item_reposting_progress",
-		{
-			"name": doc.name,
-			"items_to_be_repost": json.dumps(args, default=str),
-			"current_index": index,
-			"total_reposting_count": len(args),
-		},
-		doctype=doc.doctype,
-		docname=doc.name,
-	)
 
 
 def get_reposting_file_name(dt, dn):
@@ -429,16 +356,10 @@ def create_file(doc, compressed_content):
 
 
 def get_items_to_be_repost(voucher_type=None, voucher_no=None, doc=None, reposting_data=None):
-	if not reposting_data and doc and doc.reposting_data_file:
-		reposting_data = get_reposting_data(doc.reposting_data_file)
-
 	if reposting_data and reposting_data.items_to_be_repost:
 		return reposting_data.items_to_be_repost
 
 	items_to_be_repost = []
-
-	if doc and doc.items_to_be_repost:
-		items_to_be_repost = json.loads(doc.items_to_be_repost) or []
 
 	if not items_to_be_repost and voucher_type and voucher_no:
 		items_to_be_repost = frappe.db.get_all(
@@ -532,11 +453,12 @@ class update_entries_after:
 		self.allow_zero_rate = allow_zero_rate
 		self.via_landed_cost_voucher = via_landed_cost_voucher
 		self.item_code = args.get("item_code")
-		self.distinct_item_wh_sles = args.get("distinct_item_wh_sles", frappe._dict())
+		self.distinct_item_wh_sles = frappe._dict()
 		self.prev_sle_dict = args.get("prev_sle_dict", frappe._dict())
-		self.vouchers_to_repost = args.get("vouchers_to_repost", set())
-		self.item_wh_idx = args.get("item_wh_idx", 0)
+		self.vouchers_to_repost = args.get("vouchers_to_repost", [])
 		self.current_idx = args.get("current_idx", 0)
+		self.items_to_be_repost = args.get("items_to_be_repost", [])
+		self.repost_doc = args.get("repost_doc") or None
 
 		self.allow_negative_stock = allow_negative_stock or is_negative_stock_allowed(
 			item_code=self.item_code
@@ -555,7 +477,9 @@ class update_entries_after:
 		self.reserved_stock = self.get_reserved_stock()
 
 		self.data = frappe._dict()
-		self.initialize_previous_data(self.args)
+		if not self.vouchers_to_repost:
+			self.initialize_previous_data(self.args)
+
 		self.build()
 
 	def get_reserved_stock(self):
@@ -628,59 +552,126 @@ class update_entries_after:
 			self.process_sle_against_current_timestamp()
 			if not future_sle_exists(self.args):
 				self.update_bin()
-		elif self.vouchers_to_repost:
-			self.repost_vouchers()
 		else:
-			kwargs = frappe._dict(
-				{
-					"item_code": self.item_code,
-					"warehouse": self.args.warehouse,
-					"posting_date": self.args.posting_date,
-					"posting_time": self.args.posting_time,
-					"creation": self.args.creation,
-				}
-			)
+			if not self.vouchers_to_repost:
+				kwargs = self.get_items_to_be_repost()
+				self.prepare_sles_to_repost(kwargs)
+				self.prepare_vouchers_to_repost()
 
-			self.prepare_sles_to_repost(kwargs)
 			self.repost_vouchers()
 			self.update_bin()
+			self.reset_vouchers_and_idx()
+			self.update_data_in_repost()
+
+		if self.exceptions:
+			self.raise_exceptions()
+
+	def reset_vouchers_and_idx(self):
+		self.vouchers_to_repost = []
+		self.prev_sle_dict = frappe._dict()
+
+	def update_data_in_repost(self):
+		if not self.repost_doc:
+			return
+
+		file_name = ""
+		if self.repost_doc.reposting_data_file:
+			file_name = get_reposting_file_name(self.repost_doc.doctype, self.repost_doc.name)
+
+		self.repost_doc.reposting_data_file = create_json_gz_file(
+			{
+				"items_to_be_repost": self.items_to_be_repost,
+				"prev_sles": {str(k): v for k, v in self.prev_sle_dict.items()},
+				"vouchers_to_repost": list(self.vouchers_to_repost),
+				"affected_transactions": self.affected_transactions,
+			},
+			self.repost_doc,
+			file_name,
+		)
+
+		self.repost_doc.db_set(
+			{
+				"current_index": self.current_idx,
+				"total_reposting_count": len(self.items_to_be_repost),
+				"reposting_data_file": self.repost_doc.reposting_data_file,
+			}
+		)
+
+		if not frappe.in_test:
+			frappe.db.commit()
+
+		self.publish_real_time_progress()
+
+	def publish_real_time_progress(self):
+		frappe.publish_realtime(
+			"item_reposting_progress",
+			{
+				"name": self.repost_doc.name,
+				"items_to_be_repost": json.dumps(self.items_to_be_repost, default=str),
+				"current_index": self.current_idx,
+				"total_reposting_count": len(self.items_to_be_repost),
+			},
+			doctype=self.repost_doc.doctype,
+			docname=self.repost_doc.name,
+		)
+
+	def get_items_to_be_repost(self):
+		return frappe._dict(
+			{
+				"item_code": self.args.item_code,
+				"warehouse": self.args.warehouse,
+				"posting_date": self.args.posting_date,
+				"posting_time": self.args.posting_time,
+				"creation": self.args.creation,
+			}
+		)
 
 	def repost_vouchers(self):
-		vouchers = self.vouchers_to_repost or self.get_vouchere_to_repost()
-		for row in vouchers:
-			self.process_sle(row)
+		i = 0
+		while self.vouchers_to_repost:
+			sle = self.vouchers_to_repost.pop(0)
+			if isinstance(sle, dict):
+				sle = frappe._dict(sle)
 
-	def get_vouchere_to_repost(self):
+			self.process_sle(sle)
+			i += 1
+			if i % 500 == 0:
+				self.update_data_in_repost()
+
+	def prepare_vouchers_to_repost(self):
 		if not self.distinct_item_wh_sles:
 			return []
 
-		sorted_rows = sorted(
+		self.vouchers_to_repost = sorted(
 			(row for rows in self.distinct_item_wh_sles.values() for row in rows),
 			key=lambda d: (get_datetime(d.get("posting_datetime")), get_datetime(d.get("creation"))),
 		)
-
-		return sorted_rows
 
 	def prepare_sles_to_repost(self, kwargs):
 		sles = self.get_future_entries_to_repost(kwargs)
 		for sle in sles:
 			item_wh_key = (sle.item_code, sle.warehouse)
 			if item_wh_key not in self.prev_sle_dict:
-				prev_sle = get_previous_sle_of_current_voucher(kwargs)
+				prev_sle = get_previous_sle_of_current_voucher(sle)
 				self.prev_sle_dict[item_wh_key] = prev_sle
 
-			key = (sle.item_code, sle.warehouse, sle.voucher_detail_no)
+			key = (sle.item_code, sle.warehouse, sle.voucher_detail_no, sle.name)
 			if key not in self.distinct_item_wh_sles:
 				self.distinct_item_wh_sles.setdefault(key, []).append(sle)
 
-			if sle.dependant_sle_voucher_detail_no:
-				self.prepare_dependent_sles_to_repost(sle)
+				if sle.dependant_sle_voucher_detail_no:
+					self.prepare_dependent_sles_to_repost(sle)
 
 	def prepare_dependent_sles_to_repost(self, sle):
 		if sle.voucher_type == "Stock Entry" and is_repack_entry(sle.voucher_no):
 			sles = self.get_sles_for_repack(sle)
 			for repack_sle in sles:
-				key = (repack_sle.item_code, repack_sle.warehouse, repack_sle.voucher_detail_no)
+				key = (
+					repack_sle.item_code,
+					repack_sle.warehouse,
+					repack_sle.voucher_detail_no,
+					repack_sle.name,
+				)
 				if key not in self.distinct_item_wh_sles:
 					self.distinct_item_wh_sles.setdefault(key, []).append(repack_sle)
 
@@ -689,7 +680,12 @@ class update_entries_after:
 		elif sle.dependant_sle_voucher_detail_no:
 			dependant_sle = get_sle_by_voucher_detail_no(sle.dependant_sle_voucher_detail_no)
 
-			key = (dependant_sle.item_code, dependant_sle.warehouse, dependant_sle.voucher_detail_no)
+			key = (
+				dependant_sle.item_code,
+				dependant_sle.warehouse,
+				dependant_sle.voucher_detail_no,
+				dependant_sle.name,
+			)
 			if key not in self.distinct_item_wh_sles:
 				self.distinct_item_wh_sles.setdefault(key, []).append(dependant_sle)
 
@@ -736,76 +732,6 @@ class update_entries_after:
 		)
 
 		return list(self.get_sle_after_datetime(args))
-
-	def get_dependent_entries_to_fix(self, entries_to_fix, sle):
-		dependant_sle = get_sle_by_voucher_detail_no(
-			sle.dependant_sle_voucher_detail_no, excluded_sle=sle.name
-		)
-
-		if not dependant_sle:
-			return entries_to_fix
-		elif dependant_sle.item_code == self.item_code and dependant_sle.warehouse == self.args.warehouse:
-			return entries_to_fix
-		elif dependant_sle.item_code != self.item_code:
-			self.update_distinct_item_warehouses(dependant_sle)
-			return entries_to_fix
-		elif dependant_sle.item_code == self.item_code and dependant_sle.warehouse in self.data:
-			return entries_to_fix
-		else:
-			self.initialize_previous_data(dependant_sle)
-			self.update_distinct_item_warehouses(dependant_sle)
-			return entries_to_fix
-
-	def update_distinct_item_warehouses(self, dependant_sle):
-		key = (dependant_sle.item_code, dependant_sle.warehouse)
-		val = frappe._dict({"sle": dependant_sle})
-
-		if key not in self.distinct_item_warehouses:
-			self.distinct_item_warehouses[key] = val
-			self.new_items_found = True
-		else:
-			existing_sle = self.distinct_item_warehouses[key].get("sle", {})
-			if getdate(existing_sle.get("posting_date")) > getdate(dependant_sle.posting_date):
-				self.distinct_item_warehouses[key] = val
-				self.new_items_found = True
-			elif (
-				dependant_sle.actual_qty > 0
-				and dependant_sle.voucher_type == "Stock Entry"
-				and is_transfer_stock_entry(dependant_sle.voucher_no)
-			):
-				if self.distinct_item_warehouses[key].get("transfer_entry_to_repost"):
-					return
-
-				val["transfer_entry_to_repost"] = True
-				self.distinct_item_warehouses[key] = val
-				self.new_items_found = True
-
-	def is_dependent_voucher_reposted(self, dependant_sle) -> bool:
-		# Return False if the dependent voucher is not reposted
-
-		if self.args.items_to_be_repost and self.args.current_index:
-			index = self.args.current_index
-			while index < len(self.args.items_to_be_repost):
-				if (
-					self.args.items_to_be_repost[index].get("item_code") == dependant_sle.item_code
-					and self.args.items_to_be_repost[index].get("warehouse") == dependant_sle.warehouse
-				):
-					if getdate(self.args.items_to_be_repost[index].get("posting_date")) > getdate(
-						dependant_sle.posting_date
-					):
-						self.args.items_to_be_repost[index]["posting_date"] = dependant_sle.posting_date
-
-					return False
-
-				index += 1
-
-		return True
-
-	def get_dependent_voucher_detail_nos(self, key):
-		if "dependent_voucher_detail_nos" not in self.distinct_item_warehouses[key]:
-			self.distinct_item_warehouses[key].dependent_voucher_detail_nos = []
-
-		return self.distinct_item_warehouses[key].dependent_voucher_detail_nos
 
 	def validate_previous_sle_qty(self, sle):
 		previous_sle = self.prev_sle_dict.get((sle.item_code, sle.warehouse))
@@ -949,6 +875,7 @@ class update_entries_after:
 		sle.stock_queue = json.dumps(self.wh_data.stock_queue)
 
 		sle.stock_value_difference = stock_value_difference
+
 		if (
 			sle.is_adjustment_entry
 			and flt(sle.qty_after_transaction, self.flt_precision) == 0
@@ -1757,9 +1684,12 @@ class update_entries_after:
 		for (item_code, warehouse), data in self.prev_sle_dict.items():
 			bin_name = get_or_make_bin(item_code, warehouse)
 
-			updated_values = {"actual_qty": data.qty_after_transaction, "stock_value": data.stock_value}
+			updated_values = {
+				"actual_qty": flt(data.qty_after_transaction),
+				"stock_value": flt(data.stock_value),
+			}
 			if data.valuation_rate is not None:
-				updated_values["valuation_rate"] = data.valuation_rate
+				updated_values["valuation_rate"] = flt(data.valuation_rate)
 			frappe.db.set_value("Bin", bin_name, updated_values, update_modified=True)
 
 
