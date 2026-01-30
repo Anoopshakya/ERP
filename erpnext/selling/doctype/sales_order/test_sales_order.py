@@ -54,9 +54,6 @@ class TestSalesOrder(AccountsTestMixin, ERPNextTestSuite):
 	def setUp(self):
 		self.create_customer("_Test Customer Credit")
 
-	def tearDown(self):
-		frappe.db.rollback()
-
 	def test_sales_order_skip_delivery_note(self):
 		so = make_sales_order(do_not_submit=True)
 		so.order_type = "Maintenance"
