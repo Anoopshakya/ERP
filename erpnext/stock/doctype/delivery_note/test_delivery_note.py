@@ -2624,6 +2624,7 @@ class TestDeliveryNote(IntegrationTestCase):
 		self.assertEqual(dn.per_billed, 100)
 		self.assertEqual(dn.per_returned, 100)
 		self.assertEqual(returned.status, "Return")
+		self.assertEqual(returned.per_billed, 0)
 
 	def test_packed_item_serial_no_status(self):
 		from erpnext.selling.doctype.product_bundle.test_product_bundle import make_product_bundle
@@ -2880,6 +2881,28 @@ class TestDeliveryNote(IntegrationTestCase):
 		dn.items[0].incoming_rate = 0
 		dn.items[0].stock_qty = 2
 		dn.save()
+
+	def test_return_delivery_note_per_billed(self):
+		from erpnext.selling.doctype.sales_order.sales_order import make_delivery_note
+
+		so = make_sales_order(qty=2)
+		dn = make_delivery_note(so.name)
+		dn.save().submit()
+		si = make_sales_invoice(dn.name)
+		si.save().submit()
+		dn_return = create_delivery_note(is_return=1, return_against=dn.name, qty=-2, do_not_submit=True)
+		dn_return.items[0].dn_detail = dn.items[0].name
+		dn_return.save().submit()
+		# validate per_billed of return delivery note
+		dn_return.load_from_db()
+		self.assertEqual(dn_return.status, "Return")
+		self.assertEqual(dn_return.per_billed, 0)
+		si = make_sales_invoice(dn_return.name)
+		si.save().submit()
+		# validate per_billed of return delivery note after credit note
+		dn_return.load_from_db()
+		self.assertEqual(dn_return.status, "Completed")
+		self.assertEqual(dn_return.per_billed, 100)
 
 
 def create_delivery_note(**args):
