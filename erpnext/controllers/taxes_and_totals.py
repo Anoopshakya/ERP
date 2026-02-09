@@ -233,6 +233,11 @@ class calculate_taxes_and_totals:
 				)
 
 				item.item_tax_amount = 0.0
+				item.total_weight = (
+					flt(item.weight_per_unit * item.stock_qty, item.precision("total_weight"))
+					if item.weight_per_unit and item.stock_qty
+					else 0.0
+				)
 
 	def _set_in_company_currency(self, doc, fields):
 		"""set values in base currency"""
