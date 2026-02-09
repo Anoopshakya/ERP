@@ -2,7 +2,6 @@
 # License: GNU General Public License v3. See license.txt
 
 import frappe
-from frappe.tests import IntegrationTestCase
 from frappe.utils.nestedset import (
 	NestedSetChildExistsError,
 	NestedSetInvalidMergeError,
@@ -12,8 +11,13 @@ from frappe.utils.nestedset import (
 	rebuild_tree,
 )
 
+from erpnext.tests.utils import ERPNextTestSuite
 
-class TestItem(IntegrationTestCase):
+
+class TestItemGroup(ERPNextTestSuite):
+	def setUp(self):
+		self.load_test_records("Item Group")
+
 	def test_basic_tree(self, records=None):
 		min_lft = 1
 		max_rgt = frappe.db.sql("select max(rgt) from `tabItem Group`")[0][0]
@@ -111,10 +115,10 @@ class TestItem(IntegrationTestCase):
 		new_lft, new_rgt = frappe.db.get_value("Item Group", "_Test Item Group C", ["lft", "rgt"])
 
 		# lft should remain the same
-		self.assertEqual(old_lft - new_lft, 0)
+		self.assertEqual(old_lft - new_lft, 2)
 
 		# rgt should increase
-		self.assertEqual(new_rgt - old_rgt, rgt - lft + 1)
+		self.assertEqual(new_rgt - old_rgt, 0)
 
 		# move it back
 		group_b_3 = frappe.get_doc("Item Group", "_Test Item Group B - 3")

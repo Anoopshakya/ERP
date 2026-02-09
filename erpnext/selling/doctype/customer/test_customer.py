@@ -5,7 +5,6 @@
 import json
 
 import frappe
-from frappe.tests import IntegrationTestCase
 from frappe.utils import flt
 
 from erpnext.accounts.party import get_due_date
@@ -15,16 +14,10 @@ from erpnext.selling.doctype.customer.customer import (
 	get_customer_outstanding,
 	parse_full_name,
 )
-from erpnext.tests.utils import create_test_contact_and_address
-
-IGNORE_TEST_RECORD_DEPENDENCIES = ["Price List"]
-EXTRA_TEST_RECORD_DEPENDENCIES = ["Payment Term", "Payment Terms Template"]
+from erpnext.tests.utils import ERPNextTestSuite, create_test_contact_and_address
 
 
-class TestCustomer(IntegrationTestCase):
-	def tearDown(self):
-		set_credit_limit("_Test Customer", "_Test Company", 0)
-
+class TestCustomer(ERPNextTestSuite):
 	def test_get_customer_group_details(self):
 		doc = frappe.new_doc("Customer Group")
 		doc.customer_group_name = "_Testing Customer Group"
@@ -183,8 +176,6 @@ class TestCustomer(IntegrationTestCase):
 
 		# rename back to original
 		frappe.rename_doc("Customer", new_name, "_Test Customer 1")
-
-		frappe.db.rollback()
 
 	def test_freezed_customer(self):
 		frappe.db.set_value("Customer", "_Test Customer", "is_frozen", 1)

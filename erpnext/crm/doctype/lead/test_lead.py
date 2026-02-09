@@ -10,11 +10,6 @@ from erpnext.tests.utils import ERPNextTestSuite
 
 
 class TestLead(ERPNextTestSuite):
-	@classmethod
-	def setUpClass(cls):
-		super().setUpClass()
-		cls.make_leads()
-
 	def test_make_customer(self):
 		from erpnext.crm.doctype.lead.lead import make_customer
 
@@ -125,6 +120,7 @@ class TestLead(ERPNextTestSuite):
 		create_todo("followup", "Lead", lead.name)
 
 		opportunity = make_opportunity(lead.name)
+		opportunity.company = self.companies[0].name
 		opportunity.save()
 
 		self.assertEqual(opportunity.get("party_name"), lead.name)
