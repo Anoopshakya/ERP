@@ -363,7 +363,9 @@ def get_project_name(doctype, txt, searchfield, start, page_len, filters):
 
 @frappe.whitelist()
 @frappe.validate_and_sanitize_search_inputs
-def get_delivery_notes_to_be_billed(doctype, txt, searchfield, start, page_len, filters, as_dict):
+def get_delivery_notes_to_be_billed(
+	doctype: str, txt: str, searchfield: str, start: int, page_len: int, filters: dict
+) -> list:
 	DeliveryNote = frappe.qb.DocType("Delivery Note")
 
 	fields = get_fields(doctype, ["name", "customer", "posting_date"])
@@ -399,7 +401,7 @@ def get_delivery_notes_to_be_billed(doctype, txt, searchfield, start, page_len, 
 			query = query.where(DeliveryNote[key] == value)
 
 	query = query.orderby(DeliveryNote[searchfield], order=Order.asc).limit(page_len).offset(start)
-	return query.run(as_dict=as_dict)
+	return query.run(as_dict=True)
 
 
 @frappe.whitelist()
